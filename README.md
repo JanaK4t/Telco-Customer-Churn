@@ -46,17 +46,56 @@ El desarrollo de este proyecto se estructuró bajo la metodología estandarizada
 4. **Modelamiento:** Entrenamiento y comparación de modelos de clasificación supervisada (Regresión Logística y Random Forest).
 5. **Evaluación:** Análisis de matrices de confusión, métricas de rendimiento y selección del modelo óptimo para el negocio.
 
-## 3. Modelamiento y Comparación de Algoritmos
-Se entrenaron dos modelos de clasificación supervisada para predecir la variable objetivo churn: una Regresión Logística y un Random Forest.
-| Métrica / Modelo | Regresión Logística | Random Forest |
+## 3. Desarrollo de los Modelos de Aprendizaje Automático
 
-| **Accuracy** | **0.80** | 0.78 |
+El preprocesamiento y la clasificación se encapsularon en Pipeline de scikit-learn con ColumnTransformer (StandardScaler para las 10 variables numéricas y OneHotEncoder para las 15 variables categóricas), ajustándose únicamente sobre X_train (5,634 registros) para prevenir fuga de datos:
 
-| **Precision** | **0.65** | 0.62 |
+* **Regresión Logística**: se entrenó un modelo base (LR_Base, con umbral ajustado a 0.42) y variantes con `class_weight="balanced"` (LR_Grid y LR_Refinado).
+* **Modelos de ensamble (RandomForestClassifier, HistGradientBoostingClassifier, XGBClassifier)**: se entrenaron versiones base y versiones ajustadas incorporando balanceo de clases para abordar el desbalance de la clase minoritaria.
+* **Segmentación complementaria (KMeans)**: se entrenó un modelo de K-Means (`n_clusters = 3`, `n_init = 10`, `random_state = 42`) sobre tenure y MonthlyCharges escalados con StandardScaler (ajustado solo en X_train), guardando `modelo_churn_kmeans.pkl` y `scaler_kmeans.pkl` para agrupar clientes según antigüedad, cargo mensual y nivel de riesgo.
 
-| **Recall** | **0.56** | 0.50 |
+## 4. Optimización de Hiperparámetros y Aplicación de Técnicas de Ensamble
 
-| **F1-Score** | **0.60** | 0.55 |
+La búsqueda de hiperparámetros se realizó mediante validación cruzada estratificada (StratifiedKFold(n_splits=5, shuffle=True, random_state=42)):
 
-#### Justificación y Selección del Modelo
-Para este problema de negocio la Regresión Logística resulta ser superior porque obtiene un mayor Recall (56% frente al 50% de Random Forest). En el contexto de retención de clientes de telecomunicaciones,minimizar los falsos negativos es prioritario frente a los falsos positivos, ya que el costo de perder un cliente de forma definitiva supera ampliamente el costo de una campaña preventiva de retención.
+* **Optimización en Regresión Logística**: mediante GridSearchCV (grilla amplia y grilla refinada alrededor de `C = 0.01`, evaluando `C` en `[0.001, 0.003333, 0.01, 0.03, 0.1]`, `class_weight="balanced"` y `solver="lbfgs"`), se obtuvo un `F1` de validación cruzada de `0.6392` con `C = 0.01`.
+* **Ensambles de árboles (Bagging y Boosting)**:
+  * **Random Forest**: búsqueda aleatoria (`RandomizedSearchCV`) explorando profundidad, `n_estimators = 250`, `min_samples_leaf = 12`, `max_features = "log2"` y `class_weight = "balanced"`, alcanzando `0.6385` de `F1` en validación cruzada.
+  * **Gradient Boosting (HGB_Random y XGB_Random)**: ajuste de tasa de aprendizaje (`learning_rate = 0.03`), regularización y submuestreo, logrando `0.6336` (`HGB_Random`) y `0.6346` (`XGB_Random`) de `F1` en validación cruzada.
+* **Ajuste de umbral de decisión**: se evaluaron umbrales sobre `predict_proba[:, 1]`, seleccionando `0.42` para `LR_Base` como punto de corte que cumple `Recall >= 0.60` y maximiza el `Accuracy`.
+
+## 5. Evaluación de Resultados Mediante Métricas Apropiadas
+
+En el conjunto de prueba (`1,409` registros: `1,035` clase `0` y `374` clase `1`), se contrastaron los modelos bajo el criterio de exigir `Recall >= 0.60` y elegir el mayor `Accuracy` entre los candidatos válidos:
+
+| Modelo | Umbral | Accuracy | Precision | Recall | F1-Score | ROC-AUC | PR-AUC | Cumple `Recall >= 0.60` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **LR_Base** | **0.42** | **0.7913** | **0.6000** | **0.6417** | **0.6202** | **0.8455** | **0.6532** | **Sí (Ganador)** |
+| HGB_Base | 0.50 | 0.7906 | 0.6295 | 0.5134 | 0.5655 | 0.8336 | 0.6354 | No |
+| RF_Base | 0.50 | 0.7885 | 0.6195 | 0.5267 | 0.5694 | 0.8278 | 0.6223 | No |
+| RF_Random | 0.50 | 0.7608 | 0.5335 | 0.7888 | 0.6365 | 0.8444 | 0.6602 | Sí |
+| HGB_Random | 0.50 | 0.7608 | 0.5341 | 0.7754 | 0.6325 | 0.8415 | 0.6582 | Sí |
+| XGB_Random | 0.50 | 0.7573 | 0.5283 | 0.7995 | 0.6362 | 0.8455 | 0.6657 | Sí |
+| LR_Refinado / LR_Grid | 0.50 | 0.7551 | 0.5259 | 0.7861 | 0.6302 | 0.8464 | 0.6546 | Sí |
+| XGB_Base | 0.50 | 0.7537 | 0.5245 | 0.7727 | 0.6249 | 0.8381 | 0.6486 | Sí |
+
+* **Modelo seleccionado (`LR_Base` con umbral `0.42`)**: supera el piso de *recall* (`0.6417`) y obtiene el mayor `Accuracy` (`0.7913`) entre los modelos habilitados, además de `Precision = 0.6000`, `F1 = 0.6202` y `ROC-AUC = 0.8455`. Se guarda junto con su umbral y metadatos en `modelo_churn_final.pkl`.
+* **Alternativas orientadas a mayor cobertura**: `XGB_Random` (`Recall = 0.7995`, `PR-AUC = 0.6657`) y `RF_Random` (`F1 = 0.6365`, `Recall = 0.7888`) captan más casos positivos, pero con menor `Accuracy` global (`0.7573` y `0.7608`) y mayor cantidad de falsos positivos.
+
+
+## 6. Conclusiones, Limitaciones y Recomendaciones para el Negocio
+
+### Conclusiones
+* Las variables derivadas (`charge_diff_hist`, `charge_ratio_hist`, `num_servicios_add`, `high_risk_payment_contract`, `fiber_no_support` y `new_and_monthly`) aportan señal clara para anticipar la fuga de clientes.
+* `LR_Base` con umbral `0.42` cumple la regla operativa (`Accuracy = 0.7913`, `Recall = 0.6417`, `Precision = 0.6000`), logrando un balance consistente entre captura de bajas reales y contención de falsas alarmas.
+* Integrar `modelo_churn_final.pkl` con los artefactos de *K-Means* (`modelo_churn_kmeans.pkl` y `scaler_kmeans.pkl`) permite combinar la probabilidad de fuga con el perfil de antigüedad y gasto del cliente.
+
+### Limitaciones
+* **Carácter histórico del *dataset***: no incluye señales recientes de interacción (reclamos, tickets de soporte, cortes de servicio o cambios de plan) que suelen anteceder a una baja.
+* **Parámetros financieros no observados**: el cálculo exacto del ROI requiere costos internos (valor de la oferta de retención, margen por plan y tasa de aceptación) no presentes en los datos base.
+* **Dependencia del umbral**: ajustar el umbral por encima o por debajo de `0.42` modifica directamente el equilibrio entre *recall*, *precisión* y carga operativa del equipo de retención.
+
+### Recomendaciones para el negocio
+* **Ejecutar `predict.py` en lotes antes de facturación**: generar puntuaciones de riesgo y clústeres de forma periódica para intervenir antes de que el cliente solicite la baja.
+* **Priorizar segmentos críticos**: enfocar ofertas preventivas (descuentos focalizados en fibra óptica, beneficios por permanencia o paquetes con *TechSupport* / *OnlineSecurity*) en clientes con contrato *Month-to-month*, baja antigüedad (`new_and_monthly`), *Electronic check* o *Fiber optic* sin soporte.
+* **Validar con prueba piloto A/B**: medir el *lift* real de retención frente a un grupo de control sin intervención antes de escalar la campaña y calcular el ROI financiero definitivo.
